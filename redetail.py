@@ -36,7 +36,7 @@ REQUIREMENTS
     ffmpeg + ffprobe on PATH
     Models: see README.md
 """
-import argparse, json, os, re, subprocess, sys, time, urllib.parse, urllib.request, uuid
+import argparse, http.client, json, os, re, subprocess, sys, time, urllib.parse, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WF = os.path.join(HERE, "workflows", "ltx25_upscale_API.json")
@@ -83,8 +83,8 @@ def run(cmd, timeout=3600):
 
 def probe(path):
     d = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                        "stream=width,height,r_frame_rate,nb_frames", "-show_entries",
-                        "format=duration",
+                        "stream=width,height,r_frame_rate,nb_frames:stream_side_data=rotation",
+                        "-show_entries", "format=duration",
                         "-of", "json", path]))
     s = d["streams"][0]
     n, _, den = s["r_frame_rate"].partition("/")
@@ -102,11 +102,40 @@ def probe(path):
         # Same guarded parse: nb_read_frames can also come back "N/A" on a stream ffprobe cannot
         # decode, and an unguarded int() would turn "no frame count" into a crash.
         _c = run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
-                  "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", path]).strip()
+                  "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", path]).strip().rstrip(",")
         nb = int(_c) if _c.isdigit() else 0
     if not nb:
         sys.exit(f"Could not determine a frame count for {path}")
-    return int(s["width"]), int(s["height"]), fps, nb / fps
+    w, h = int(s["width"]), int(s["height"])
+    # A phone stores a portrait clip as landscape plus a rotation tag, and ffmpeg turns the picture
+    # upright on decode. Plan for the upright size, or a portrait clip gets squeezed into landscape.
+    turn = next((x["rotation"] for x in s.get("side_data_list", []) if "rotation" in x), 0)
+    if round(float(turn)) % 180:
+        w, h = h, w
+    return w, h, fps, nb / fps
+
+
+def frame_rate(path):
+    """The exact rational rate, e.g. 30000/1001. On a rotated clip ffprobe's csv ends in a comma."""
+    return run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                "stream=r_frame_rate", "-of", "csv=p=0", path]).strip().rstrip(",") or "24/1"
+
+
+def constant_rate(path):
+    """The rate to convert a variable-frame-rate clip to, or None if its frames are evenly spaced.
+
+    Phones and screen recorders write uneven frame times. Everything here counts frames at one
+    rate, so on such a clip the picture would run ahead of its own sound.
+    """
+    avg = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+               "stream=avg_frame_rate", "-of", "csv=p=0", path]).strip().rstrip(",")
+    n, _, den = avg.partition("/")
+    if not n.isdigit() or not int(n) or not int(den or 1):
+        return None
+    avg, (_w, _h, fps, dur) = int(n) / int(den or 1), probe(path)
+    if abs(dur * fps / avg - dur) <= 0.1:        # seconds of drift by the end of the clip
+        return None
+    return frame_rate(path) if fps <= 120 else str(max(1, round(avg)))
 
 
 def nframes(path):
@@ -318,6 +347,31 @@ class Comfy:
         except urllib.error.HTTPError as e:
             sys.exit(f"ComfyUI rejected the job:\n{e.read().decode()[:1500]}")
 
+    def history(self, pid, patience=300):
+        """This job's history entry, or None while it runs. Rides out a slow or restarting ComfyUI."""
+        def get(path):
+            return json.loads(urllib.request.urlopen(f"{self.url}/{path}", timeout=30).read())
+
+        t0, lost = time.time(), False
+        while True:
+            try:
+                h = get(f"history/{pid}")
+                if pid in h or not lost:
+                    return h.get(pid)
+                # It answers again. A restart forgets its queue, and the job would never finish.
+                if pid in json.dumps(get("queue")):
+                    return None
+                h = get(f"history/{pid}")         # it may have finished between those two answers
+                if pid in h:
+                    return h[pid]
+                sys.exit("\nComfyUI restarted and lost this job. Run the same command again.")
+            except (OSError, http.client.HTTPException, ValueError):
+                lost = True
+                if time.time() - t0 > patience:
+                    sys.exit(f"\nComfyUI at {self.url} has not answered for {patience // 60} "
+                             f"minutes. Check its console, start it again, and rerun this command.")
+                time.sleep(5)
+
     def wait(self, pid, save_node, every=5):
         """Block until pid finishes; return the file the SAVE node wrote, or None.
 
@@ -328,12 +382,12 @@ class Comfy:
         """
         while True:
             time.sleep(every)
-            h = json.loads(urllib.request.urlopen(f"{self.url}/history/{pid}", timeout=30).read())
-            if pid in h:
-                st = h[pid].get("status", {})
+            job = self.history(pid)
+            if job:
+                st = job.get("status", {})
                 if st.get("status_str") != "success":
                     return None
-                out = h[pid].get("outputs", {}).get(save_node, {})
+                out = job.get("outputs", {}).get(save_node, {})
                 for k in ("video", "videos", "gifs", "images"):
                     for item in out.get(k) or []:
                         if item.get("type", "output") == "output":
@@ -350,9 +404,9 @@ class Comfy:
         """
         while True:
             time.sleep(every)
-            h = json.loads(urllib.request.urlopen(f"{self.url}/history/{pid}", timeout=30).read())
-            if pid in h:
-                return h[pid].get("status", {}).get("status_str", "unknown")
+            job = self.history(pid)
+            if job:
+                return job.get("status", {}).get("status_str", "unknown")
 
     def save_options(self):
         """SaveVideo inputs that set a crf on this server, or {} if it has no crf to set.
@@ -657,12 +711,9 @@ def doctor(url, gguf=None, encoder=None, clip_device=None, cached_cond=None, mod
         say(True, f"encoder will NOT be loaded — using cached '{_cn}_pos/_neg'", "")
         if "mps" in gpu.lower() or "apple" in gpu.lower():
             # Found the hard way: everything sampled fine on an M5 and died on the last node.
-            say(True, "Apple Silicon detected — see the MPS note below", "")
-            print("        NOTE  comfy/ldm/lightricks/vae/na_diffusion_decoder.py builds RoPE\n"
-                  "              frequencies in float64, which MPS does not support, so\n"
-                  "              VAEDecodeTiled raises 'Cannot convert a MPS Tensor to float64'.\n"
-                  "              Compute it on CPU and move the fp32 result to the device.\n"
-                  "              The function already returns float32, so nothing else changes.")
+            say(True, "Apple Silicon detected — needs ComfyUI 0.34.0 or newer", "")
+            print("        NOTE  An older ComfyUI samples to the end and then VAEDecodeTiled raises\n"
+                  "              'Cannot convert a MPS Tensor to float64'. Update ComfyUI.")
     # RETRACTED. This used to FAIL any non-Blackwell card carrying int8 weights, on the claim that
     # int8_convrot "will NOT load at any resolution". That is wrong, and it was blocking setups
     # that work: users report int8_convrot running on a 3090, a 4090 and a 1070, and NVIDIA has had
@@ -770,6 +821,9 @@ def main():
     if not os.path.exists(src):
         sys.exit(f"No such file: {src}")
     out = a.out or os.path.splitext(src)[0] + "_redetail.mp4"
+    # The original audio is read from the source at the very end, so writing over it loses both.
+    if os.path.exists(out) and os.path.samefile(out, src):
+        sys.exit("--out is the input file itself. Pick another name, so your original stays intact.")
     work = os.path.splitext(out)[0] + "_chunks"
     os.makedirs(work, exist_ok=True)
     # Cleanup used to empty this directory unconditionally. `<out>_chunks` is derived from --out,
@@ -788,7 +842,17 @@ def main():
         created.append(path)
         return path
 
-    w, h, fps, dur = probe(src)
+    # Everything below plans and cuts from `clip`. It is the source itself, or a constant-rate copy
+    # of it; the final audio always comes from the source.
+    clip, cfr = src, constant_rate(src)
+    if cfr:
+        print(f"\n  variable frame rate: working from a constant {cfr} fps copy")
+        clip = mine(f"{work}/cfr_{RID}.mp4")
+        # 4:4:4, because 4:2:0 refuses an odd width or height, and screen recordings have those.
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", src, "-vf", f"fps={cfr}",
+                        "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv444p",
+                        "-c:a", "aac", "-b:a", "192k", clip], check=True)
+    w, h, fps, dur = probe(clip)
     # `-c:a aac` TRANSCODES an existing stream; it does not create one. A silent source therefore
     # still reaches VAEEncodeAudio with audio=None and the graph errors. AI-generated clips — the
     # main input for a generative re-detailer — are usually silent, so this is the common case.
@@ -814,7 +878,7 @@ def main():
     # a chunk sized to fit lands up to 15 frames over (24% over on a 58-frame 4K chunk).
     _extra = 7 + (8 if refine else 0)
     max_sec = max(9.0, a.budget / (tw * th / 1e6) - _extra) / fps
-    segs = segments(scene_cuts(src), dur, max_sec, fps)
+    segs = segments(scene_cuts(clip), dur, max_sec, fps)
     src_frames = round(dur * fps)
 
     print(f"\n  {os.path.basename(src)}  {w}x{h}  {dur:.1f}s  {fps:g}fps   [{a.model}]")
@@ -856,14 +920,14 @@ def main():
         _past_end = round(s * fps) + rlen > round(dur * fps)
         pad = (f",tpad=stop_mode=clone:stop_duration={rlen/fps:.3f}"
                if i == len(segs) - 1 or _past_end else "")
-        cut = ["ffmpeg", "-y", "-v", "error", "-i", src]
+        cut = ["ffmpeg", "-y", "-v", "error", "-i", clip]
         if not has_audio:
             cut += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
         cut += ["-ss", f"{max(0.0, s - 0.5/fps):.6f}", "-frames:v", str(rlen), "-vf", vf + pad,
                 "-c:v", "libx264", "-crf", "14", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "192k"]
-        if not has_audio:
-            cut += ["-map", "0:v:0", "-map", "1:a:0", "-shortest"]
+        # apad: sound that ends before the picture leaves a later chunk without any audio stream.
+        cut += ["-af", "apad", "-shortest"] if has_audio else ["-map", "0:v:0", "-map", "1:a:0", "-shortest"]
         subprocess.run(cut + [seg], check=True)
         got = nframes(seg)
         if got != rlen:
@@ -976,8 +1040,7 @@ def main():
 
     # Re-time every chunk to the source's exact rational rate before concatenating, so the joined
     # stream has uniform timestamps without any frame being duplicated or dropped.
-    rate = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                "stream=r_frame_rate", "-of", "csv=p=0", src]).strip() or "24/1"
+    rate = frame_rate(clip)
     retimed = []
     for x in parts:
         rt = mine(x.replace(".mp4", "_rt.mp4"))

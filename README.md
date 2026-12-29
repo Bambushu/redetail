@@ -250,10 +250,10 @@ the source's markings. Any logo, number or text gets re-imagined.
 
 With either mode, compare a face against your source rather than judging overall sharpness.
 
-**The CLI** has no resume, so a failure on chunk 9 of 10 re-renders all nine. It has no polling
-timeout either: if ComfyUI dies mid-run, the CLI waits until you press Ctrl-C, and you run it
-again. Uploads
-buffer in memory. A mid-shot seam is possible when memory forces a split with no cut nearby. It
+**The CLI** has no resume, so a failure on chunk 9 of 10 re-renders all nine. If ComfyUI stops
+answering mid-run, the CLI keeps trying for 5 minutes, then stops and says so. A clip with a
+variable frame rate (phones, screen recorders) is first copied to a constant rate, so the result
+has a constant rate too. Uploads buffer in memory. A mid-shot seam is possible when memory forces a split with no cut nearby. It
 overwrites its output without asking and uses `<output>_chunks/` as scratch, deleting only the
 files it made there.
 
@@ -312,11 +312,8 @@ slower than an RTX 5090: roughly 34 min for a 10 s clip at 2x, 19 min at 1.5x. I
 rather run a Q5_K_M encoder than the cached conditioning, it needs the gemma4 patch for
 ComfyUI-GGUF that ships beside it.
 
-**One ComfyUI core edit is required.** `comfy/ldm/lightricks/vae/na_diffusion_decoder.py` builds
-RoPE inverse frequencies in float64, which MPS doesn't support, so the render samples to the end
-and then dies in `VAEDecodeTiled` with `Cannot convert a MPS Tensor to float64`. The function
-already returns float32, so compute it on the CPU and move the result to the device. CUDA is
-unaffected.
+**Use ComfyUI 0.34.0 or newer.** An older one samples to the end and then dies in
+`VAEDecodeTiled` with `Cannot convert a MPS Tensor to float64`.
 
 ## Tested on
 

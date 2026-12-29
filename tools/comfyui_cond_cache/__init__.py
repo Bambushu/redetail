@@ -46,8 +46,15 @@ def _to(obj, dev):
     return obj
 
 
+def _check(name):
+    """A plain file name only. A path here let a shared workflow read or write .pt files anywhere."""
+    if not name or name.startswith(".") or os.path.basename(name) != name or "\\" in name:
+        raise ValueError(f"conditioning name {name!r} must be a plain name, without a path")
+
+
 def _search(name):
     """Written caches win over shipped ones, so regenerating actually takes effect."""
+    _check(name)
     return [os.path.join(CACHE, f"{name}.pt"), os.path.join(HERE, f"{name}.pt")]
 
 
@@ -63,6 +70,7 @@ class SaveConditioning:
     CATEGORY = "conditioning/cache"
 
     def save(self, conditioning, name):
+        _check(name)
         os.makedirs(CACHE, exist_ok=True)
         path = os.path.join(CACHE, f"{name}.pt")
         # Always to CPU: a tensor saved from CUDA carries its device, and loading one onto a full
@@ -94,9 +102,9 @@ class LoadConditioning:
     def load(self, name):
         for p in _search(name):
             if os.path.exists(p):
-                # weights_only=False: a CONDITIONING holds plain python objects beside its tensors.
-                # Only ever point this at a file this node wrote or that shipped with it.
-                return (_to(torch.load(p, map_location="cpu", weights_only=False), "cpu"),)
+                # weights_only=True: tensors, dicts, lists and plain values, which is all a
+                # CONDITIONING holds. A .pt from elsewhere can otherwise run code when opened.
+                return (_to(torch.load(p, map_location="cpu", weights_only=True), "cpu"),)
         raise FileNotFoundError(
             f"no cached conditioning '{name}' in any of: {', '.join(_search(name))}")
 

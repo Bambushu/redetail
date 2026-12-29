@@ -138,19 +138,19 @@ swap UNETLoader for **UnetLoaderGGUF**. Then skip the text encoder entirely with
 conditioning rather than downloading the 26GB bf16 one —
 `python3 redetail.py clip.mp4 --gguf LTX-2.5-Distilled-Q4_K_M.gguf --cached-cond`
 
-**2. Install the two pinned dependencies — into the SAME python ComfyUI runs from.**
+**2. Install one dependency — into the SAME python ComfyUI runs from.**
 
 ```
 # portable
-python_embeded\\python.exe -m pip install "kornia==0.7.4" "comfy-kitchen>=0.2.26"
+python_embeded\\python.exe -m pip install "comfy-kitchen>=0.2.26"
 # venv / manual
-./venv/bin/python -m pip install "kornia==0.7.4" "comfy-kitchen>=0.2.26"
+./venv/bin/python -m pip install "comfy-kitchen>=0.2.26"
 ```
-Verify: `python -c "import kornia, comfy_kitchen; print(kornia.__version__)"` must print `0.7.4`.
+Verify: `python -m pip show comfy-kitchen` must print `0.2.26` or higher.
 A venv install is invisible to a system-python ComfyUI — this is the most common failure.
 
-⚠️ **kornia 0.7.4 is older than some other node packs want.** If other workflows break after this,
-this pin is why.
+**No kornia pin on a current pack.** Only a LTXVideo pack older than 22 September 2026 needs
+`kornia==0.7.4`, and that pin can break other node packs, so update the pack instead.
 
 **3. Node pack:** `Lightricks/ComfyUI-LTXVideo`. **Restart ComfyUI after installing it** or its
 nodes will not appear.
@@ -287,7 +287,7 @@ pieces and shows inside a continuous shot. `redetail.py` does this automatically
 | `VAEEncodeAudio: input audio is None` | silent clip | add a silence track (step 1a) |
 | `rearrange-reduction pattern` | a size is not /64 | use the table in step 2 |
 | `'NoneType' has no attribute 'Params'` | comfy-kitchen too old | see START HERE step 2 |
-| `cannot import name 'pad' from kornia…` | kornia 0.8.x | pin `kornia==0.7.4` |
+| `cannot import name 'pad' from kornia…` | pack older than 22 Sep 2026 on kornia 0.8 | update the pack, or pin `kornia==0.7.4` |
 | node missing / `no class_type` | pack not loaded | restart ComfyUI; check its console |
 | OOM while decoding | decode spike | lower `tile_size` on this node |""",
 

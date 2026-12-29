@@ -183,14 +183,12 @@ download entirely.
 
 **4. Dependencies, into the SAME python ComfyUI runs from:**
 ```
-./venv/bin/python -m pip install "kornia==0.7.4" "comfy-kitchen>=0.2.26"
+./venv/bin/python -m pip install "comfy-kitchen>=0.2.26"
 ```
+Only on a LTXVideo pack older than 22 September 2026: add `"kornia==0.7.4"`, or update the pack.
 
-**5. ⚠️ ONE ComfyUI CORE EDIT IS REQUIRED.** `comfy/ldm/lightricks/vae/na_diffusion_decoder.py`
-builds RoPE frequencies in `float64`, which MPS does not support. Without this the clip samples all
-the way through and then dies on the LAST node with
-`Cannot convert a MPS Tensor to float64 dtype`. In `rope_inv_freqs`, compute on the CPU and move
-the fp32 result to the device — the function already returns float32, so nothing else changes.
+**5. ComfyUI 0.34.0 or newer.** On an older one the clip samples all the way through and then dies
+on the LAST node with `Cannot convert a MPS Tensor to float64 dtype`.
 
 ## Speed
 
