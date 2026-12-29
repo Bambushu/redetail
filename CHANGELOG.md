@@ -1,5 +1,45 @@
 # Changelog
 
+## 2.0.1
+
+Fixes only, no change to how a render looks. **If you installed the cached-conditioning nodes
+(`tools/comfyui_cond_cache`), please update them.**
+
+### Security: Load Conditioning could run code from a shared workflow
+
+The Load Conditioning node opened `.pt` files with Python's full unpickler, and its name box
+accepted a path. A workflow from someone else, together with a `.pt` file on your disk, could run
+code when you queued it. Save Conditioning could write a `.pt` file outside its own folder.
+
+Both nodes now accept a plain name only, and loading reads tensors and plain values, nothing that
+can run. The conditioning files that ship with ReDetail load as before.
+
+**To update:** copy `tools/comfyui_cond_cache/` over the old folder in `ComfyUI/custom_nodes/` and
+restart ComfyUI. Updating the repo alone doesn't replace that copy.
+
+### Fixed in `redetail.py`
+
+- **Upright phone clips** rendered to the end and then crashed. Behind that, the picture was
+  planned as landscape and squeezed. They now come out upright at the right size.
+- **Variable frame rate** (phones, screen recorders) gave a result that was too short, with sound
+  out of step. Such a clip is now copied to a constant rate first, so the result has a constant
+  rate too.
+- **Sound that ends before the picture** no longer fails a later chunk.
+- **`--out` set to the input file** overwrote your original. It is now refused.
+- **ComfyUI stopping mid-run** crashed the CLI. It now keeps trying for 5 minutes, then stops and
+  says so. If ComfyUI restarted and lost the job, it says that too.
+
+### Changed: two install steps you no longer need
+
+- **Mac:** no more editing ComfyUI's own code. Use ComfyUI 0.34.0 or newer.
+- **kornia:** the workflow notes no longer pin `kornia==0.7.4`. Only a ComfyUI-LTXVideo pack older
+  than 22 September 2026 needs it, and updating the pack is the better fix.
+
+### Tested
+
+The CLI fixes were tested with real video files against a stand-in for ComfyUI, not with new GPU
+renders. The render graphs are the same as in 2.0.
+
 ## 2.0
 
 A second model, now the default, and two fixes for current ComfyUI that 1.x CLI users should not
